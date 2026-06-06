@@ -20,6 +20,7 @@ export type Paper = {
   arxiv_id: string | null;
   abstract: string;
   status: string;
+  has_pdf: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -44,11 +45,35 @@ export type Concept = {
   definition: string;
   explanation: string;
   category: string;
+  aliases: string;
+  paper_count: number;
   created_at: string;
 };
 
 export type ConceptDetail = Concept & {
   papers: Array<{ id: string; title: string; year: number | null }>;
+};
+
+export type GraphNode = {
+  id: string;
+  label: string;
+  type: 'paper' | 'concept';
+  meta?: string;
+  aliases?: string;
+  degree: number;
+  shared: boolean;
+};
+
+export type GraphEdge = {
+  id: string;
+  source: string;
+  target: string;
+  source_label: string;
+  source_type: 'paper' | 'concept';
+  target_label: string;
+  target_type: 'paper' | 'concept';
+  relation: string;
+  weight: number;
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -85,9 +110,12 @@ export const api = {
     }),
   deletePaper: (id: string) =>
     request<void>(`/papers/${id}`, { method: 'DELETE' }),
+  regeneratePaper: (id: string) =>
+    request<Task>(`/papers/${id}/regenerate`, { method: 'POST' }),
+  paperPdfUrl: (id: string) => `${API_BASE}/papers/${id}/pdf`,
   listConcepts: () => request<Concept[]>('/concepts'),
   getConcept: (id: string) => request<ConceptDetail>(`/concepts/${id}`),
-  getGraph: () => request<{ nodes: any[]; edges: any[] }>('/graph'),
+  getGraph: () => request<{ nodes: GraphNode[]; edges: GraphEdge[] }>('/graph'),
   askPaper: (paperId: string, question: string) =>
     request<{ answer: string; session_id: string }>(`/qa/papers/${paperId}`, {
       method: 'POST',

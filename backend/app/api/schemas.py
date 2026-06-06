@@ -31,6 +31,7 @@ class PaperOut(BaseModel):
     arxiv_id: Optional[str]
     abstract: str
     status: str
+    has_pdf: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -58,6 +59,8 @@ class ConceptOut(BaseModel):
     definition: str
     explanation: str
     category: str
+    aliases: str = ""
+    paper_count: int = 0
     created_at: datetime
 
     class Config:

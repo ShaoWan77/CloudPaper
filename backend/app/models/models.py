@@ -58,6 +58,7 @@ class Concept(Base):
     definition: Mapped[str] = mapped_column(Text, default="")
     explanation: Mapped[str] = mapped_column(Text, default="")
     category: Mapped[str] = mapped_column(String, default="general")
+    aliases: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 

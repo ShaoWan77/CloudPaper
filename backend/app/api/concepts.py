@@ -12,7 +12,24 @@ router = APIRouter(prefix="/concepts", tags=["concepts"])
 
 @router.get("", response_model=list[ConceptOut])
 def list_concepts(db: Session = Depends(get_db)):
-    return db.query(Concept).order_by(Concept.name.asc()).all()
+    concepts = db.query(Concept).order_by(Concept.name.asc()).all()
+    counts = {
+        concept.id: db.query(PaperConcept).filter(PaperConcept.concept_id == concept.id).count()
+        for concept in concepts
+    }
+    return [
+        {
+            "id": concept.id,
+            "name": concept.name,
+            "definition": concept.definition,
+            "explanation": concept.explanation,
+            "category": concept.category,
+            "aliases": concept.aliases or "",
+            "paper_count": counts.get(concept.id, 0),
+            "created_at": concept.created_at,
+        }
+        for concept in concepts
+    ]
 
 
 @router.get("/{concept_id}")
@@ -31,5 +48,7 @@ def get_concept(concept_id: str, db: Session = Depends(get_db)):
         "definition": concept.definition,
         "explanation": concept.explanation,
         "category": concept.category,
+        "aliases": concept.aliases or "",
+        "paper_count": len(papers),
         "papers": [{"id": p.id, "title": p.title, "year": p.year} for p in papers],
     }

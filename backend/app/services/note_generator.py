@@ -51,10 +51,23 @@ class GeneratedNote:
     questions: list[str]
 
 
-def _sentences(text: str, limit: int = 8) -> list[str]:
+def _sentences(text: str, limit: int = 18) -> list[str]:
     cleaned = re.sub(r"\s+", " ", text).strip()
     items = re.split(r"(?<=[.!?])\s+", cleaned)
     return [item.strip() for item in items if len(item.strip()) > 30][:limit]
+
+
+def _section_text(text: str, keywords: tuple[str, ...], fallback: list[str], limit: int = 4) -> str:
+    lowered = text.lower()
+    hits = []
+    for sent in _sentences(text, 40):
+        low = sent.lower()
+        if any(keyword in low for keyword in keywords):
+            hits.append(sent)
+        if len(hits) >= limit:
+            break
+    source = hits or fallback[:limit]
+    return "\n".join(f"- {sent}" for sent in source) or "- 当前 PDF 文本未提供足够信息。"
 
 
 def _extract_keywords(text: str, limit: int = 8) -> list[str]:
@@ -94,53 +107,114 @@ def _extract_concepts(text: str) -> list[GeneratedConcept]:
 
 def generate_note(title: str, authors: str, year: int | None, abstract: str, full_text: str) -> GeneratedNote:
     source_text = "\n".join(part for part in [abstract, full_text] if part).strip()
-    sents = _sentences(source_text, 10)
+    sents = _sentences(source_text, 24)
     concepts = _extract_concepts(source_text)
     concept_links = ", ".join(f"[[{concept.name}]]" for concept in concepts[:6]) or "暂无"
 
     summary = sents[0] if sents else "当前论文文本较少，系统生成了占位摘要。"
-    contribution = "\n".join(f"- {sent}" for sent in sents[1:4]) or "- 论文主要贡献需要结合更多正文进一步确认。"
-    method = "\n".join(f"- {sent}" for sent in sents[4:7]) or "- 系统未能从当前文本中稳定抽取方法细节。"
-    experiments = "\n".join(f"- {sent}" for sent in sents[7:9]) or "- 当前 MVP 未进行完整实验表格解析。"
-    limitations = "- 本系统 MVP 使用规则和模板生成笔记，后续可接入真实 LLM 提升准确性。"
+    contribution = _section_text(source_text, ("contribution", "propose", "novel", "we present", "we introduce"), sents[1:6], 4)
+    method = _section_text(source_text, ("method", "approach", "architecture", "framework", "algorithm", "model"), sents[4:12], 6)
+    experiments = _section_text(source_text, ("experiment", "dataset", "baseline", "result", "evaluation", "metric", "ablation"), sents[10:18], 6)
+    limitations = _section_text(source_text, ("limitation", "future work", "fail", "however", "challenge"), sents[18:22], 4)
 
-    markdown = f"""# {title}
+    markdown = f"""# 论文笔记：{title}
 
-## 1. 基本信息
+## 元信息
 
 - Authors: {authors or "Unknown"}
 - Year: {year or "Unknown"}
 - Concepts: {concept_links}
+- Note Source: 本地规则 fallback 生成；如配置 DeepSeek API，可点击“重新生成”获得更完整精读笔记。
 
-## 2. 一句话总结
+## 一句话总结
 
 {summary}
 
-## 3. 核心贡献
+## 核心贡献
 
 {contribution}
 
-## 4. 方法解析
+## 问题背景
+
+### 要解决的问题
+{_section_text(source_text, ("problem", "challenge", "task", "aim", "goal"), sents[:4], 3)}
+
+### 现有方法的局限
+{_section_text(source_text, ("limitation", "existing", "previous", "however", "lack"), sents[2:8], 3)}
+
+### 本文动机
+{_section_text(source_text, ("motivation", "therefore", "we propose", "to address"), sents[4:10], 3)}
+
+## 方法详解
+
+### 总体思路
 
 {method}
 
-## 5. 实验与结果
+### 模型/系统架构
+
+- **输入**: 当前 PDF 文本中可识别的论文输入/任务描述需要结合原文进一步核对。
+- **核心模块**: {concept_links}
+- **输出**: 当前系统根据正文关键词抽取，未进行图像级架构解析。
+
+### 训练/推理流程
+
+{_section_text(source_text, ("train", "training", "inference", "optimization", "loss"), sents[8:16], 4)}
+
+## 关键公式
+
+当前规则 fallback 无法可靠恢复 PDF 中的完整公式编号、上下标和符号约定。若需要完整公式，请配置 LLM 后点击“重新生成”，并结合 PDF 阅读界面对照检查。
+
+## 关键图表
+
+当前规则 fallback 无法可靠提取所有 Figure/Table 图片与表格行列。请在 PDF 阅读模式中查看原文图表；LLM 重新生成会尽量根据 PDF 文本中的图表标题补充说明。
+
+## 实验
+
+### 数据集 / Baseline / 指标 / 结果
 
 {experiments}
 
-## 6. 相关概念
+## 批判性思考
 
-{chr(10).join(f"- [[{c.name}]]: {c.definition}" for c in concepts)}
+### 优点
+{contribution}
 
-## 7. 局限性
+### 局限性
 
 {limitations}
 
-## 8. 推荐追问
+### 潜在改进方向
+
+- 补充更可靠的公式、图表和表格抽取。
+- 对照 PDF 原文检查实验数字和符号定义。
+
+### 可复现性评估
+
+- [ ] 代码开源：当前文本未可靠确认
+- [ ] 数据集明确：需查看实验章节
+- [ ] 训练细节完整：需查看实现细节章节
+- [ ] 关键超参数完整：当前规则 fallback 未可靠抽取
+
+## 相关概念
+
+{chr(10).join(f"- [[{c.name}]]: {c.definition}" for c in concepts)}
+
+## 速查卡片
+
+> [!summary] {title}
+> - **核心**: {summary}
+> - **方法**: {', '.join(c.name for c in concepts[:4]) or '待确认'}
+> - **结果**: {experiments.splitlines()[0].replace('- ', '') if experiments else '待确认'}
+> - **局限**: 规则 fallback 不能保证公式/图表零遗漏。
+
+## 推荐追问
 
 - 这篇论文解决了什么问题？
 - 这篇论文的方法有什么创新？
 - 这篇论文和已有方法相比有什么优势？
+- 实验设置和 baseline 是否充分？
+- 这篇论文有哪些可复现性风险？
 """
 
     return GeneratedNote(

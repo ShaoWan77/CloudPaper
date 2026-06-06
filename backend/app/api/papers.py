@@ -4,6 +4,7 @@ from pathlib import Path
 from shutil import rmtree
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.schemas import ArxivImportRequest, PaperDetail, PaperOut, PaperUpdate, TaskOut
@@ -12,9 +13,29 @@ from app.database import SessionLocal, get_db
 from app.models import Concept, GraphEdge, Paper, PaperConcept, PaperNote, QASession, Task
 from app.services.deepseek_service import generate_paper_note
 from app.services.note_generator import generate_note
-from app.services.paper_pipeline import _upsert_concepts, import_from_arxiv, import_from_pdf
+from app.services.paper_pipeline import _cleanup_paper_concepts, _upsert_concepts, import_from_arxiv, import_from_pdf, regenerate_note_for_paper
 
 router = APIRouter(prefix="/papers", tags=["papers"])
+
+
+def _paper_has_pdf(paper: Paper) -> bool:
+    return bool(paper.file_path and Path(paper.file_path).exists())
+
+
+def _paper_out(paper: Paper) -> dict:
+    return {
+        "id": paper.id,
+        "title": paper.title,
+        "authors": paper.authors,
+        "year": paper.year,
+        "venue": paper.venue,
+        "arxiv_id": paper.arxiv_id,
+        "abstract": paper.abstract,
+        "status": paper.status,
+        "has_pdf": _paper_has_pdf(paper),
+        "created_at": paper.created_at,
+        "updated_at": paper.updated_at,
+    }
 
 
 async def _run_arxiv_task(task_id: str, url: str) -> None:
@@ -57,6 +78,28 @@ async def _run_pdf_task(task_id: str, pdf_path: str, original_name: str) -> None
                 if paper:
                     paper.status = "failed"
                     db.add(paper)
+            db.add(task)
+            db.commit()
+    finally:
+        db.close()
+
+
+async def _run_regenerate_task(task_id: str, paper_id: str) -> None:
+    db = SessionLocal()
+    try:
+        task = db.query(Task).filter(Task.id == task_id).first()
+        paper = db.query(Paper).filter(Paper.id == paper_id).first()
+        if task is None or paper is None:
+            return
+        try:
+            await regenerate_note_for_paper(db, paper, task)
+        except Exception as exc:  # noqa: BLE001
+            task.status = "failed"
+            task.message = str(exc)
+            task.progress = 100
+            if paper:
+                paper.status = "failed"
+                db.add(paper)
             db.add(task)
             db.commit()
     finally:
@@ -133,12 +176,41 @@ async def create_demo_paper(db: Session = Depends(get_db)):
     db.commit()
     _upsert_concepts(db, paper, generated)
     db.refresh(paper)
-    return paper
+    return _paper_out(paper)
 
 
 @router.get("", response_model=list[PaperOut])
 def list_papers(db: Session = Depends(get_db)):
-    return db.query(Paper).order_by(Paper.created_at.desc()).all()
+    papers = db.query(Paper).order_by(Paper.created_at.desc()).all()
+    return [_paper_out(paper) for paper in papers]
+
+
+@router.get("/{paper_id}/pdf")
+def get_paper_pdf(paper_id: str, db: Session = Depends(get_db)):
+    paper = db.query(Paper).filter(Paper.id == paper_id).first()
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    if not paper.file_path:
+        raise HTTPException(status_code=404, detail="PDF not found")
+    pdf_path = Path(paper.file_path)
+    if not pdf_path.exists() or not pdf_path.is_file():
+        raise HTTPException(status_code=404, detail="PDF not found")
+    return FileResponse(pdf_path, media_type="application/pdf", filename=f"{paper.title or paper.id}.pdf")
+
+
+@router.post("/{paper_id}/regenerate", response_model=TaskOut)
+async def regenerate_paper_note(paper_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    paper = db.query(Paper).filter(Paper.id == paper_id).first()
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Paper not found")
+    task = Task(kind="regenerate_note", status="pending", message="Regeneration task created", progress=0, paper_id=paper.id)
+    paper.status = "processing"
+    db.add(task)
+    db.add(paper)
+    db.commit()
+    db.refresh(task)
+    background_tasks.add_task(_run_regenerate_task, task.id, paper.id)
+    return task
 
 
 @router.get("/{paper_id}", response_model=PaperDetail)
@@ -163,6 +235,7 @@ def get_paper(paper_id: str, db: Session = Depends(get_db)):
         arxiv_id=paper.arxiv_id,
         abstract=paper.abstract,
         status=paper.status,
+        has_pdf=_paper_has_pdf(paper),
         created_at=paper.created_at,
         updated_at=paper.updated_at,
         note_markdown=paper.note.markdown if paper.note else None,
@@ -194,25 +267,13 @@ def delete_paper(paper_id: str, db: Session = Depends(get_db)):
     if paper is None:
         raise HTTPException(status_code=404, detail="Paper not found")
 
-    linked_concept_ids = [
-        row[0]
-        for row in db.query(PaperConcept.concept_id).filter(PaperConcept.paper_id == paper.id).all()
-    ]
     file_path = paper.file_path
 
-    db.query(PaperConcept).filter(PaperConcept.paper_id == paper.id).delete(synchronize_session=False)
+    _cleanup_paper_concepts(db, paper)
     db.query(GraphEdge).filter(
         (GraphEdge.source_id == paper.id) | (GraphEdge.target_id == paper.id)
     ).delete(synchronize_session=False)
     db.query(QASession).filter(QASession.paper_id == paper.id).delete(synchronize_session=False)
-
-    for concept_id in linked_concept_ids:
-        still_used = db.query(PaperConcept).filter(PaperConcept.concept_id == concept_id).first()
-        if still_used is None:
-            db.query(GraphEdge).filter(
-                (GraphEdge.source_id == concept_id) | (GraphEdge.target_id == concept_id)
-            ).delete(synchronize_session=False)
-            db.query(Concept).filter(Concept.id == concept_id).delete(synchronize_session=False)
 
     db.delete(paper)
     db.commit()
